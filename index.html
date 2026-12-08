@@ -62,7 +62,7 @@
   .files { display: flex; gap: 10px; margin-top: 14px; overflow-x: auto; padding-bottom: 6px; align-items: stretch; }
   .fcard { flex: 0 0 170px; border: 2px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); position: relative; cursor: pointer; }
   .fcard.ref { border-color: var(--accent); }
-  .fcard img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #000; }
+  .fcard img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; }
   .fcard .ph { aspect-ratio: 16/9; background: var(--soft); display: grid; place-items: center; color: var(--mute); font-size: 13px; }
   .fcard .info { padding: 6px 9px; font-size: 12.5px; }
   .fcard .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
@@ -137,12 +137,13 @@
   .card { border-radius: 0; border: 0; padding: 0; }
   .editor {
     flex: 1; min-height: 0; gap: 2px; background: var(--line);
-    grid-template-columns: 1fr 1fr 340px; grid-template-rows: minmax(0, 1fr) 240px;
+    grid-template-columns: 1fr 1fr 340px; grid-template-rows: minmax(0, 1fr) 290px;
   }
   .area-before, .area-after { display: flex; flex-direction: column; min-height: 0; background: #0b0b0b; }
   .pvh { margin: 0; padding: 8px 14px; background: var(--card); color: var(--mute); }
-  .pvimg { flex: 1; min-height: 0; aspect-ratio: auto; border-radius: 0; background: #000; }
-  .pvimg img { width: 100%; height: 100%; object-fit: contain; }
+  /* 칸 크기에 맞춰 영상 전체가 보이도록(잘림 없음, 남는 곳은 검정) */
+  .pvimg { flex: 1; min-height: 0; aspect-ratio: auto; border-radius: 0; background: #000; position: relative; display: block; overflow: hidden; }
+  .pvimg img, .pvimg video, .pvimg canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 
   .area-track { display: flex; flex-direction: column; min-height: 0; padding: 12px 16px; overflow: hidden; }
   .area-track .files { flex: 1; min-height: 0; margin-top: 10px; }
@@ -156,8 +157,13 @@
   .openbtn { margin: auto -16px 0; width: calc(100% + 32px); border-radius: 0; border: 0; padding: 18px; }
   .area-side .side-gap { flex: 1 0 16px; }
 
-  #empty { flex: 1; display: flex; flex-direction: column; padding: 16px; }
-  #empty .drop { flex: 1; display: grid; place-items: center; align-content: center; }
+  /* 첫 화면: 업로드 사각형을 작게, 가운데에 */
+  #empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; background: transparent; }
+  #empty .drop {
+    flex: none; width: min(1200px, 100%); height: 550px; padding: 0;
+    display: grid; place-items: center; align-content: center; gap: 4px;
+  }
+  #empty .files { width: min(460px, 100%); flex: none; margin-top: 12px; }
 
   button.btn, a.btn, select { border-radius: 0; }
   .bar, .bar > i { border-radius: 0; }
@@ -174,11 +180,23 @@
     .area-track { overflow: visible; }
     .area-track .files { flex: none; }
     .area-side { overflow: visible; }
+    #empty { min-height: 70vh; }
   }
   @media (max-width: 560px) { .editor { grid-template-columns: 1fr; } }
 
+  /* ---------- 기준 영상 우클릭 설정 (작은 팝업) ---------- */
+  .ctx { position: fixed; z-index: 70; width: 270px; background: var(--card); border: 2px solid var(--accent); padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.45); font-size: 13.5px; }
+  .ctx .ctxh { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .ctx .ctxh button { padding: 2px 8px; }
+  .ctx .ctxs { color: var(--mute); font-size: 12.5px; margin: 8px 0 2px; }
+  .ctx .ctxg { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+  .ctx .chk { margin: 3px 0; }
+  .ctx .chk input { width: 15px; height: 15px; }
+  .ctx .line { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
+  .ctx select { padding: 3px 6px; }
+  .ctx .strow { display: flex; justify-content: space-between; margin-top: 6px; }
+
   /* ---------- 재생 ---------- */
-  .pvimg video, .pvimg canvas { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
   .scrubrow { display: flex; align-items: center; gap: 12px; }
   .scrubrow #tscrub { flex: 1; }
   #play { min-width: 104px; font-weight: 600; }
@@ -197,6 +215,32 @@
     border-radius: 50%; animation: spin .9s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- 순서 바꾸기 / 영상별 보정값 / 기준 영상 우클릭 메뉴 ---------- */
+  .fcard { cursor: grab; }
+  .fcard.dragging { opacity: .4; }
+  .fcard.dropbefore { box-shadow: -5px 0 0 0 var(--accent); }
+  .fcard.dropafter { box-shadow: 5px 0 0 0 var(--accent); }
+  .pv { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; }
+  .pv h3 { font-size: 13.5px; margin: 0 0 4px; }
+  .pv table { width: 100%; margin: 0; table-layout: fixed; }
+  .pv th, .pv td { padding: 3px 4px 3px 0; text-align: right; }
+  .pv th:first-child, .pv td.pn { text-align: left; width: 38%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pv tr.isref td { font-weight: 600; color: var(--accent); }
+  .pv details table th:first-child, .pv details table td:first-child { width: 22%; }
+  #refmenu { width: 190px; padding: 6px; }
+  #refmenu .btn { width: 100%; text-align: left; }
+  #vol { width: 90px; flex: none; }
+  #mute { min-width: 44px; padding: 8px 8px; }
+  .fcard.view { outline: 3px solid var(--ink); outline-offset: -3px; }
+  .pvf { margin-bottom: 12px; }
+  .pvn { font-weight: 600; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pvn span { color: var(--mute); font-weight: 400; }
+  .pvf.isref .pvn { color: var(--accent); }
+  .pvscroll { max-height: 190px; overflow: auto; }
+  .pvscroll th:first-child, .pvscroll td:first-child { width: 24%; }
+  .pvscroll tr.cur td { background: var(--soft); }
+  .pvmsg { color: var(--mute); }
 </style>
 </head>
 <body>
@@ -208,7 +252,7 @@
 
   <!-- 영상이 없을 때 -->
   <section class="card" id="empty">
-    <div class="drop" id="drop"><b>영상 파일을 끌어다 놓거나 클릭</b><br>mp4, mov, mkv 등(자막 포함)</div>
+    <div class="drop" id="drop"><b>영상 파일을 끌어다 놓거나 클릭</b><br>mp4, mov, mkv 등(자막 포함)<br>여러 개 한꺼번에 올릴 수 있어요</div>
     <div class="files" id="emptyPend"></div>
   </section>
   <input id="picker" type="file" accept="video/*,.mkv,.mts,.m2ts,.mxf" multiple hidden>
@@ -216,11 +260,11 @@
   <!-- 에디터 -->
   <section class="editor" id="editor" hidden>
     <div class="card area-before">
-      <div class="pvh">원본</div>
+      <div class="pvh" id="pvhBefore">원본</div>
       <div class="pvimg"><img id="imgBefore" alt="원본 화면"><video id="vid" playsinline preload="auto" hidden></video></div>
     </div>
     <div class="card area-after">
-      <div class="pvh">보정 미리보기</div>
+      <div class="pvh" id="pvhAfter">보정 미리보기</div>
       <div class="pvimg"><img id="imgAfter" alt="보정 미리보기"><canvas id="cv" hidden></canvas></div>
     </div>
 
@@ -229,11 +273,13 @@
         <button class="btn" id="play" title="재생 / 일시정지 (스페이스)">▶ 재생</button>
         <input type="range" id="tscrub" class="tr-gen" min="0" max="100" step="0.1" value="0">
         <span id="tlabel">0:00</span>
+        <button class="btn" id="mute" title="음소거">🔊</button>
+        <input type="range" id="vol" class="tr-gen" min="0" max="100" step="1" value="100" title="볼륨">
       </div>
       <div class="note" id="vstat" hidden></div>
       <div class="hint" id="dark" hidden>지금 장면이 너무 어두워요(페이드인 등). 위 슬라이더로 다른 장면을 골라 색감을 정해 보세요.</div>
       <div class="files" id="files"></div>
-      <div class="note" id="refnote" hidden>카드를 클릭하면 그 영상이 <b>기준 영상</b>이 돼요. 기준 영상의 미리보기 색감이 모든 영상의 목표가 됩니다.</div>
+      
     </div>
 
     <div class="card area-side">
@@ -241,8 +287,10 @@
       <div class="row">
         <button class="btn primary" id="auto">Auto</button>
         <button class="btn" id="reset">초기화</button>
+        <button class="btn" id="setbtn">보정 설정</button>
       </div>
       <div class="note" id="autonote"></div>
+      
       <div class="side-gap"></div>
       <button class="btn primary openbtn" id="open">색감 보정</button>
 
@@ -255,51 +303,47 @@
   </section>
 </main>
 
-<!-- 색감 보정 팝업 -->
+<!-- 색감 보정 진행 팝업 -->
 <div class="modal" id="modal" hidden>
   <div class="dlg" role="dialog" aria-modal="true" aria-label="색감 보정">
     <div class="mh"><h2>색감 보정</h2><button class="btn" id="mclose" title="닫기">✕</button></div>
-    <div class="opts">
-      <div>
-        <h3>컷마다 맞출 항목</h3>
-        <label class="chk"><input type="checkbox" data-m="exposure" checked> 노출(밝기)</label>
-        <label class="chk"><input type="checkbox" data-m="wb" checked> 화이트밸런스</label>
-        <label class="chk"><input type="checkbox" data-m="contrast" checked> 대비</label>
-        <label class="chk"><input type="checkbox" data-m="saturation" checked> 채도</label>
-        <div class="note">체크 안 한 항목은 모든 컷에 슬라이더 값을 똑같이 적용해요.</div>
-        <div style="margin-top:12px">
-          <div style="display:flex;justify-content:space-between"><b style="font-weight:600">맞춤 강도</b><span id="strv">100%</span></div>
-          <input type="range" id="strength" class="tr-gen" min="0" max="100" value="100">
-          <div class="note">100% = 미리보기 색감에 완전히 맞춤 · 0% = 모든 컷에 같은 값만 적용</div>
-        </div>
-      </div>
-      <div>
-        <h3>컷 감지 · 출력</h3>
-        <label class="chk"><input type="checkbox" id="cuts" checked> 컷(장면 전환) 자동 감지</label>
-        <div class="chk">감지 민감도
-          <select id="sens"><option value="low">낮음</option><option value="normal" selected>보통</option><option value="high">높음</option></select>
-        </div>
-        <div class="chk">화질
-          <select id="quality">
-            <option value="draft">빠르게 (초안용)</option>
-            <option value="balanced" selected>표준</option>
-            <option value="high">고화질 (느림)</option>
-          </select>
-        </div>
-        <div class="note">원본은 그대로 두고, 보정된 새 mp4 파일이 만들어져요. 소리는 그대로 유지돼요.</div>
-      </div>
-    </div>
-    <div class="row" style="margin-top:16px">
-      <button class="btn primary big" id="run">색감 보정 시작</button>
-      <button class="btn" id="cancel" hidden>취소</button>
-    </div>
+    <div class="banner">기준 영상 미리보기의 결과 색감(밝기·색온도·대비·채도)을 측정해서, 모든 영상의 컷마다 <b>그 색감이 나오도록 +/− 값을 따로 계산</b>해요. 컷별로 계산된 값은 아래 각 영상의 "컷별 보정값 보기"에서 볼 수 있어요. 모두 끝나면 영상 순서대로 하나로 합쳐 받을 수 있어요.</div>
+    <div class="row"><button class="btn" id="cancel" hidden>취소</button></div>
     <div id="jobs" style="margin-top:14px"></div>
   </div>
 </div>
 
+<!-- 기준 영상 우클릭 설정 (작은 팝업) -->
+<div class="ctx" id="ctx" hidden>
+  <div class="ctxh"><b>보정 설정</b><button class="btn" id="ctxclose" title="닫기">✕</button></div>
+  <div class="ctxs">컷마다 맞출 항목</div>
+  <div class="ctxg">
+    <label class="chk"><input type="checkbox" data-m="exposure" checked> 노출</label>
+    <label class="chk"><input type="checkbox" data-m="wb" checked> 화이트밸런스</label>
+    <label class="chk"><input type="checkbox" data-m="contrast" checked> 대비</label>
+    <label class="chk"><input type="checkbox" data-m="saturation" checked> 채도</label>
+  </div>
+  <div class="strow"><span>맞춤 강도</span><b id="strv">100%</b></div>
+  <input type="range" id="strength" class="tr-gen" min="0" max="100" value="100">
+  <div class="ctxs">컷 감지 · 출력</div>
+  <label class="chk"><input type="checkbox" id="cuts" checked> 컷(장면 전환) 자동 감지</label>
+  <div class="line"><span>감지 민감도</span>
+    <select id="sens"><option value="low">낮음</option><option value="normal" selected>보통</option><option value="high">높음</option></select></div>
+  <div class="line"><span>화질</span>
+    <select id="quality">
+      <option value="draft">빠르게</option>
+      <option value="balanced" selected>표준</option>
+      <option value="high">고화질</option>
+    </select></div>
+</div>
+
+<!-- 영상 카드 우클릭: 기준 영상 지정 -->
+<div class="ctx" id="refmenu" hidden><button class="btn" id="setref">기준 영상으로 지정</button></div>
+
 <script>
 const $ = s => document.querySelector(s);
-const state = { files: [], refId: null, params: { exposure: 0, wb: 0, contrast: 0, saturation: 0 }, jobId: null, poll: null };
+const state = { files: [], refId: null, params: { exposure: 0, wb: 0, contrast: 0, saturation: 0 }, jobId: null, poll: null, running: false, lastClips: {}, cuts: {}, cutsErr: '', viewId: null };
+let matchTimer = null, matchSeq = 0, lastSig = '', dragId = null;
 
 const SLIDERS = [
   { key: 'exposure',   label: '노출 (밝기)',   lo: '어둡게', hi: '밝게',      cls: 'tr-exp' },
@@ -334,11 +378,11 @@ function setParam(key, v, silent) {
 function setAll(p) { SLIDERS.forEach(s => setParam(s.key, p[s.key] || 0, true)); schedulePreview(); if (vmode) drawGL(); }
 
 let seq = 0, timer = null;
-function schedulePreview() { clearTimeout(timer); timer = setTimeout(doPreview, 50); }
+function schedulePreview() { clearTimeout(timer); timer = setTimeout(doPreview, 50); scheduleMatch(); }
 async function doPreview() {
-  if (!state.refId) return;
+  if (!state.viewId) return;
   const my = ++seq;
-  const r = await post('/api/preview', { id: state.refId, params: state.params });
+  const r = await post('/api/preview', { id: state.viewId, params: viewParams() });
   if (!r.ok || my !== seq) return;
   const url = URL.createObjectURL(await r.blob());
   if (my !== seq) { URL.revokeObjectURL(url); return; }
@@ -356,12 +400,12 @@ function pendHtml(pending) {
 }
 function renderFiles(pending) {
   const has = state.files.length > 0;
-  const cards = state.files.map(f => `
-    <div class="fcard ${f.id === state.refId ? 'ref' : ''}" data-id="${f.id}">
-      <img src="/api/original/${f.id}?v=${f.ver}" alt="">
+  const cards = state.files.map((f, i) => `
+    <div class="fcard ${f.id === state.refId ? 'ref' : ''} ${f.id === state.viewId ? 'view' : ''}" data-id="${f.id}" draggable="true" title="드래그: 순서 바꾸기 · 우클릭: 기준 영상 지정">
+      <img src="/api/original/${f.id}?v=${f.ver}" alt="" draggable="false">
       ${f.id === state.refId ? '<span class="tag">기준 영상</span>' : ''}
       <button class="x" data-del="${f.id}" title="목록에서 삭제">✕</button>
-      <div class="info"><div class="nm" title="${esc(f.name)}">${esc(f.name)}</div>
+      <div class="info"><div class="nm" title="${esc(f.name)}">${i + 1}. ${esc(f.name)}</div>
       <div class="mt">${fmt(f.duration)} · ${f.vw}×${f.vh}${f.audio ? '' : ' · 소리 없음'}</div></div>
     </div>`).join('');
   if (has) {
@@ -375,25 +419,135 @@ function renderFiles(pending) {
   if (!has && vmode) exitVideo();
   $('#empty').hidden = has;
   $('#editor').hidden = !has;
-  $('#refnote').hidden = state.files.length < 2;
+  updateHeads();
+  const sig = state.files.map(f => f.id + ':' + f.ver).join(',') + '|' + state.refId;
+  if (sig !== lastSig) { lastSig = sig; scheduleMatch(); } else renderPV();
+}
+
+/* ---------- 영상별 보정값 (오른쪽) ---------- */
+const sg = v => (v > 0 ? '+' : '') + v;
+const ft = s => Math.floor(s / 60) + ':' + (s % 60).toFixed(1).padStart(4, '0');
+function scheduleMatch() { clearTimeout(matchTimer); matchTimer = setTimeout(doMatch, 350); }
+let cutsRetry = null;
+async function doMatch() {
+  clearTimeout(cutsRetry);
+  if (!state.refId || !state.files.length) { state.cuts = {}; renderPV(); return; }
+  const my = ++matchSeq;
+  try {
+    const r = await post('/api/cuts', { ref_id: state.refId, ids: state.files.map(f => f.id), params: state.params, options: getOptions() });
+    if (my !== matchSeq) return;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    if (j.stale) return;
+    state.cuts = j.values || {}; state.cutsErr = '';
+  } catch (e) { if (my !== matchSeq) return; state.cutsErr = e.message; }
+  renderPV();
+  if (vmode) drawGL();
+  doPreview();
+  if (Object.values(state.cuts).some(c => c.status === 'running')) cutsRetry = setTimeout(doMatch, 1200);
+}
+function renderPV() {
+  return;   // 오른쪽 컷별 표시는 쓰지 않음
+  const box = $('#pv');
+  if (!state.files.length || (state.cutsErr && !Object.keys(state.cuts).length)) { box.hidden = true; return; }
+  box.hidden = false;
+  const blocks = state.files.map((f, i) => {
+    const isRef = f.id === state.refId;
+    const c = state.cuts[f.id];
+    let body = '', info = '';
+    if (!c && state.cutsErr) body = `<div class="pvmsg">계산 실패: ${esc(state.cutsErr)}</div>`;
+    else if (!c || c.status === 'running') body = `<div class="pvmsg">컷 분석 중… ${c ? Math.round((c.progress || 0) * 100) : 0}%</div>`;
+    else if (c.status === 'error') body = `<div class="pvmsg">컷 분석 실패: ${esc(c.error)}</div>`;
+    else {
+      const cur = f.id === state.viewId ? cutIdx(c.clips, viewT()) : -1;
+      info = ` <span>컷 ${c.clips.length}개</span>`;
+      body = `<div class="pvscroll"><table><tr><th>시작</th><th>노출</th><th>WB</th><th>대비</th><th>채도</th></tr>
+        ${c.clips.map((k, n) => `<tr class="${n === cur ? 'cur' : ''}"><td>${ft(k.start)}</td><td>${sg(k.p[0])}</td><td>${sg(k.p[1])}</td><td>${sg(k.p[2])}</td><td>${sg(k.p[3])}</td></tr>`).join('')}
+      </table></div>`;
+    }
+    return `<div class="pvf ${isRef ? 'isref' : ''}"><div class="pvn" title="${esc(f.name)}">${i + 1}. ${esc(f.name)}${isRef ? ' ★' : ''}${info}</div>${body}</div>`;
+  });
+  box.innerHTML = '<h3>컷별 보정값</h3>' + blocks.join('');
 }
 $('#files').addEventListener('click', e => {
   const del = e.target.closest('[data-del]');
   if (del) { removeFile(del.dataset.del); return; }
   const c = e.target.closest('.fcard[data-id]');
-  if (c) selectRef(c.dataset.id);
+  if (c) selectView(c.dataset.id);   // 좌클릭: 그 영상 보기 (기준 영상은 안 바뀜)
+});
+
+/* ---------- 드래그로 순서 바꾸기 ---------- */
+function clearDrop() { document.querySelectorAll('.dropbefore,.dropafter').forEach(x => x.classList.remove('dropbefore', 'dropafter')); }
+const fl = $('#files');
+fl.addEventListener('dragstart', e => {
+  const c = e.target.closest('.fcard[data-id]');
+  if (!c) return;
+  dragId = c.dataset.id; c.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', dragId);
+});
+fl.addEventListener('dragend', () => {
+  dragId = null; clearDrop();
+  document.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging'));
+});
+fl.addEventListener('dragover', e => {
+  if (!dragId) return;
+  const c = e.target.closest('.fcard[data-id]');
+  if (!c || c.dataset.id === dragId) return;
+  e.preventDefault(); clearDrop();
+  const r = c.getBoundingClientRect();
+  c.classList.add(e.clientX < r.left + r.width / 2 ? 'dropbefore' : 'dropafter');
+});
+fl.addEventListener('drop', e => {
+  if (!dragId) return;
+  const c = e.target.closest('.fcard[data-id]');
+  if (!c || c.dataset.id === dragId) return;
+  e.preventDefault();
+  const r = c.getBoundingClientRect();
+  const after = e.clientX >= r.left + r.width / 2;
+  const from = state.files.findIndex(f => f.id === dragId);
+  const [m] = state.files.splice(from, 1);
+  let to = state.files.findIndex(f => f.id === c.dataset.id);
+  if (after) to++;
+  state.files.splice(to, 0, m);
+  dragId = null; clearDrop();
+  renderFiles();
 });
 async function removeFile(id) {
   await fetch('/api/files/' + id, { method: 'DELETE' });
   state.files = state.files.filter(f => f.id !== id);
   if (state.refId === id) state.refId = state.files[0] ? state.files[0].id : null;
-  renderFiles(); if (state.refId) loadRef();
+  if (!state.files.some(f => f.id === state.viewId)) state.viewId = state.refId;
+  renderFiles(); if (state.viewId) loadRef();
 }
-function selectRef(id) { if (state.refId === id) return; state.refId = id; renderFiles(); loadRef(); }
+function selectRef(id) { if (state.refId === id) return; state.refId = id; renderFiles(); schedulePreview(); }
+function selectView(id) { if (state.viewId === id) return; state.viewId = id; renderFiles(); loadRef(); }
+const ZERO = { exposure: 0, wb: 0, contrast: 0, saturation: 0 };
+function cutIdx(clips, t) { let k = 0; for (let i = 0; i < clips.length; i++) { if (clips[i].start <= t + 0.001) k = i; else break; } return k; }
+function viewT() { return vmode ? (vid.currentTime || 0) : (+$('#tscrub').value || 0); }
+/* 보고 있는 영상의 '지금 장면이 속한 컷'에 실제로 적용될 값 (기준 영상의 기준 컷은 슬라이더 값 그대로) */
+function viewParams(t) {
+  if (t === undefined) t = viewT();
+  const c = state.cuts[state.viewId];
+  const clips = c && c.status === 'done' ? c.clips : null;
+  if (!clips || !clips.length) return (state.viewId === state.refId || state.cutsErr) ? state.params : ZERO;
+  const k = cutIdx(clips, t);
+  if (state.viewId === state.refId) {
+    const rf = state.files.find(x => x.id === state.refId);
+    if (k === cutIdx(clips, rf ? (rf.preview_t || 0) : 0)) return state.params;
+  }
+  const p = clips[k].p;
+  return { exposure: p[0], wb: p[1], contrast: p[2], saturation: p[3] };
+}
+function updateHeads() {
+  const f = state.files.find(x => x.id === state.viewId);
+  $('#pvhBefore').textContent = f ? '원본 · ' + f.name : '원본';
+  $('#pvhAfter').textContent = '보정 미리보기';
+}
 
 function loadRef() {
   exitVideo();
-  const f = state.files.find(x => x.id === state.refId);
+  const f = state.files.find(x => x.id === state.viewId);
   if (!f) return;
   $('#imgBefore').src = '/api/original/' + f.id + '?v=' + f.ver;
   const sc = $('#tscrub');
@@ -408,7 +562,7 @@ function applyFrame(f) {
   const i = state.files.findIndex(x => x.id === f.id);
   if (i < 0) return;
   state.files[i] = f;
-  if (f.id !== state.refId) return;
+  if (f.id !== state.viewId) return;
   $('#imgBefore').src = '/api/original/' + f.id + '?v=' + f.ver;
   $('#dark').hidden = !(f.mean_luma !== null && f.mean_luma < 0.04);
   schedulePreview();
@@ -418,7 +572,7 @@ async function scrubTo(t) {
   scrubBusy = true;
   const gen = scrubGen;
   try {
-    const r = await post('/api/scrub', { id: state.refId, t, params: state.params });
+    const r = await post('/api/scrub', { id: state.viewId, t, params: viewParams(t) });
     if (r.ok && gen === scrubGen) {
       const j = await r.json();
       seq++;
@@ -432,14 +586,14 @@ async function scrubTo(t) {
   if (scrubPending !== null) { const n = scrubPending; scrubPending = null; scrubTo(n); }
 }
 $('#tscrub').addEventListener('input', e => {
-  const f = state.files.find(x => x.id === state.refId);
+  const f = state.files.find(x => x.id === state.viewId);
   $('#tlabel').textContent = fmt(+e.target.value) + ' / ' + fmt(f ? f.duration : 0);
   if (vmode) { if (vid.readyState >= 1) vid.currentTime = +e.target.value; }
   else scrubTo(+e.target.value);
 });
 $('#tscrub').addEventListener('change', async e => {
   scrubGen++; scrubPending = null;
-  const r = await post('/api/frame', { id: state.refId, t: +e.target.value });
+  const r = await post('/api/frame', { id: state.viewId, t: +e.target.value });
   const j = await r.json();
   if (!r.ok) { alert(j.error || '장면을 가져오지 못했어요.'); return; }
   applyFrame(j);
@@ -470,7 +624,7 @@ async function uploadFiles(list) {
     try {
       const meta = await uploadOne(file, p => { pending[key].pct = p; renderFiles(pending); });
       state.files.push(meta);
-      if (!state.refId) { state.refId = meta.id; loadRef(); }
+      if (!state.refId) { state.refId = state.viewId = meta.id; loadRef(); }
       delete pending[key];
     } catch (e) { pending[key].error = e.message; pending[key].pct = 0; }
     renderFiles(pending);
@@ -515,30 +669,78 @@ $('#auto').addEventListener('click', async () => {
 });
 $('#reset').addEventListener('click', () => { setAll({}); $('#autonote').textContent = ''; });
 
-/* ---------- 팝업 ---------- */
+/* ---------- 진행 팝업 ---------- */
 function openModal() { $('#modal').hidden = false; document.body.style.overflow = 'hidden'; }
 function closeModal() { $('#modal').hidden = true; document.body.style.overflow = ''; }
-$('#open').addEventListener('click', openModal);
 $('#mclose').addEventListener('click', closeModal);
 $('#modal').addEventListener('mousedown', e => { if (e.target === $('#modal')) closeModal(); });
-window.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
 
-/* ---------- 보정 실행 ---------- */
+/* ---------- 영상 카드 우클릭 -> 작은 설정 팝업 ---------- */
+function openCtx(x, y) {
+  const c = $('#ctx'); c.hidden = false;
+  const w = c.offsetWidth, h = c.offsetHeight;
+  c.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + 'px';
+  c.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
+}
+function closeCtx() { $('#ctx').hidden = true; }
+let menuId = null;
+function openRefMenu(x, y) {
+  const m = $('#refmenu'), b = $('#setref');
+  const isRef = menuId === state.refId;
+  b.disabled = isRef; b.textContent = isRef ? '이미 기준 영상이에요' : '기준 영상으로 지정';
+  m.hidden = false;
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
+}
+function closeRefMenu() { $('#refmenu').hidden = true; }
+$('#files').addEventListener('contextmenu', e => {
+  const c = e.target.closest('.fcard[data-id]');
+  if (!c) return;
+  e.preventDefault();
+  closeCtx();
+  menuId = c.dataset.id;
+  openRefMenu(e.clientX, e.clientY);
+});
+$('#setref').addEventListener('click', () => { if (menuId) selectRef(menuId); closeRefMenu(); });
+$('#setbtn').addEventListener('click', () => {
+  if (!$('#ctx').hidden) { closeCtx(); return; }
+  closeRefMenu();
+  const r = $('#setbtn').getBoundingClientRect();
+  openCtx(r.left - 280, r.top);
+});
+$('#ctx').addEventListener('change', scheduleMatch);
+$('#ctxclose').addEventListener('click', closeCtx);
+document.addEventListener('mousedown', e => {
+  if (!$('#ctx').hidden && !e.target.closest('#ctx') && !e.target.closest('#setbtn')) closeCtx();
+  if (!$('#refmenu').hidden && !e.target.closest('#refmenu')) closeRefMenu();
+});
+window.addEventListener('resize', () => { closeCtx(); closeRefMenu(); });
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#refmenu').hidden) closeRefMenu(); else if (!$('#ctx').hidden) closeCtx(); else if (!$('#modal').hidden) closeModal();
+});
 $('#strength').addEventListener('input', e => { $('#strv').textContent = e.target.value + '%'; });
-$('#run').addEventListener('click', async () => {
-  if (!state.files.length) return;
+
+function getOptions() {
   const match = {}; document.querySelectorAll('[data-m]').forEach(c => match[c.dataset.m] = c.checked);
-  const body = {
-    ref_id: state.refId, ids: state.files.map(f => f.id), params: state.params,
-    options: { cuts: $('#cuts').checked, sens: $('#sens').value, quality: $('#quality').value,
-               strength: +$('#strength').value, match }
-  };
+  return { cuts: $('#cuts').checked, sens: $('#sens').value, quality: $('#quality').value,
+           strength: +$('#strength').value, match };
+}
+
+/* ---------- 보정 실행 (색감 보정 버튼) ---------- */
+$('#open').addEventListener('click', async () => {
+  if (!state.files.length) return;
+  if (state.running) { openModal(); return; }
+  closeCtx();
+  const body = { ref_id: state.refId, ids: state.files.map(f => f.id), params: state.params, options: getOptions() };
   const r = await post('/api/process', body);
   const j = await r.json();
   if (!r.ok) { alert(j.error || '시작하지 못했어요.'); return; }
-  state.jobId = j.job_id;
-  $('#run').disabled = true; $('#cancel').hidden = false;
+  state.jobId = j.job_id; state.running = true;
+  $('#jobs').innerHTML = ''; state.lastClips = {};
+  $('#cancel').hidden = false;
   $('#open').textContent = '색감 보정 (진행 중…)';
+  openModal();
   clearInterval(state.poll); state.poll = setInterval(pollJob, 800); pollJob();
 });
 $('#cancel').addEventListener('click', () => { if (state.jobId) post('/api/job/' + state.jobId + '/cancel'); });
@@ -547,13 +749,23 @@ async function pollJob() {
   const r = await fetch('/api/job/' + state.jobId);
   if (!r.ok) return;
   const j = await r.json();
-  $('#jobs').innerHTML = j.files.map(f => {
+  j.files.forEach(f => { if (f.clips) state.lastClips[f.id] = f.clips; });
+  let mergeHtml = '';
+  if (j.merge) {
+    const mp = Math.round(j.merge.progress * 100);
+    mergeHtml = `<div class="job"><div class="hd"><span class="nm">하나로 합치기 (영상 순서대로)</span>
+      <span class="st">${j.merge.done ? '<span class="ok">완료</span>' : esc(j.merge.stage) + ' ' + mp + '%'}</span></div>
+      <div class="bar"><i style="width:${mp}%"></i></div>
+      ${j.merge.message ? `<div class="err">${esc(j.merge.message)}</div>` : ''}
+      ${j.merge.done ? `<div class="row" style="margin-top:8px"><a class="btn primary" href="/api/download/${j.id}/merged">합쳐진 영상 받기</a></div>` : ''}</div>`;
+  }
+  $('#jobs').innerHTML = mergeHtml + j.files.map(f => {
     const pct = Math.round(f.progress * 100);
     const stage = f.stage === '완료' ? '<span class="ok">완료</span>' : esc(f.stage) + (f.stage.includes('중') ? ' ' + pct + '%' : '');
     let extra = '';
     if (f.message) extra += `<div class="err">${esc(f.message)}</div>`;
     if (f.done) {
-      extra += `<div class="row" style="margin-top:8px"><a class="btn primary" href="/api/download/${j.id}/${f.id}">보정된 영상 받기</a></div>`;
+      extra += `<div class="row" style="margin-top:8px"><a class="btn primary" href="/api/download/${j.id}/${f.id}">${j.files.length > 1 ? '이 영상만 받기' : '보정된 영상 받기'}</a></div>`;
     }
     if (f.clips && f.clips.length) {
       extra += `<details><summary>컷 ${f.cuts}개 감지 · 컷별 보정값 보기</summary><table>
@@ -565,7 +777,7 @@ async function pollJob() {
       <div class="bar"><i style="width:${pct}%"></i></div>${extra}</div>`;
   }).join('') + (j.error ? `<div class="err" style="color:var(--danger)">${esc(j.error)}</div>` : '');
   if (['done', 'error', 'cancelled'].includes(j.status)) {
-    clearInterval(state.poll); $('#run').disabled = false; $('#cancel').hidden = true;
+    clearInterval(state.poll); state.running = false; $('#cancel').hidden = true; renderPV();
     $('#open').textContent = '색감 보정';
   }
 }
@@ -621,7 +833,7 @@ function drawGL() {
   gl.viewport(0, 0, cw, ch);
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
-  const P = state.params, e = P.exposure / 100, w = P.wb / 100, c = P.contrast / 100, s = P.saturation / 100;
+  const P = viewParams(), e = P.exposure / 100, w = P.wb / 100, c = P.contrast / 100, s = P.saturation / 100;
   gl.uniform1f(glu.uGam, Math.pow(2, -0.8 * e));
   const r = Math.pow(2, 0.3 * w), b = Math.pow(2, -0.3 * w), n = 0.2126 * r + 0.7152 + 0.0722 * b;
   gl.uniform3f(glu.uGain, r / n, 1 / n, b / n);
@@ -645,7 +857,7 @@ function exitVideo() {
   $('#vstat').hidden = true;
 }
 function updateTime() {
-  const f = state.files.find(x => x.id === state.refId);
+  const f = state.files.find(x => x.id === state.viewId);
   if (!scrubDrag && !isNaN(vid.currentTime)) $('#tscrub').value = vid.currentTime;
   $('#tlabel').textContent = fmt(vid.currentTime || 0) + ' / ' + fmt(f ? f.duration : 0);
 }
@@ -657,14 +869,14 @@ function loop() {
 function syncFrame() {
   clearTimeout(syncT);
   syncT = setTimeout(async () => {
-    if (!vmode || !state.refId) return;
-    const r = await post('/api/frame', { id: state.refId, t: vid.currentTime });
+    if (!vmode || !state.viewId) return;
+    const r = await post('/api/frame', { id: state.viewId, t: vid.currentTime });
     if (!r.ok) return;
     applyFrame(await r.json()); renderFiles();
   }, 400);
 }
 async function togglePlay() {
-  const f = state.files.find(x => x.id === state.refId);
+  const f = state.files.find(x => x.id === state.viewId);
   if (!f) return;
   if (vmode && !vid.paused) { vid.pause(); return; }
   if (!initGL()) { alert('이 브라우저는 WebGL을 지원하지 않아 재생 미리보기를 쓸 수 없어요.'); return; }
@@ -704,6 +916,16 @@ vid.addEventListener('error', () => {
   }
 });
 $('#play').addEventListener('click', togglePlay);
+let userMuted = false;
+function applyVol() {
+  const v = +$('#vol').value / 100;
+  vid.volume = v;
+  vid.muted = userMuted || v === 0;
+  $('#mute').textContent = vid.muted ? '🔇' : (v < 0.5 ? '🔉' : '🔊');
+}
+$('#vol').addEventListener('input', () => { userMuted = false; applyVol(); });
+$('#mute').addEventListener('click', () => { userMuted = !userMuted; applyVol(); });
+applyVol();
 $('#tscrub').addEventListener('pointerdown', () => { scrubDrag = true; });
 window.addEventListener('pointerup', () => { scrubDrag = false; });
 window.addEventListener('keydown', e => {

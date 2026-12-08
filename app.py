@@ -4,9 +4,10 @@
 영상 색감 일괄 보정 도구 (로컬 웹앱)
 
   1) 영상을 여러 개 올리면 각 영상의 첫 화면(또는 고른 장면)이 미리보기로 나와요.
-  2) 노출 / 화이트밸런스 / 대비 / 채도 슬라이더(또는 Auto)로 미리보기 색감을 정해요.
-  3) [색감 보정]을 누르면 컷(장면)마다 현재 색을 측정해서, 미리보기와 같은 느낌이 되도록
-     컷별 보정량을 따로 계산해 영상 전체에 적용해요. (원본은 건드리지 않고 새 mp4로 저장)
+  2) 기준 영상의 미리보기 장면을 고르고, 노출 / 화이트밸런스 / 대비 / 채도 슬라이더(또는 Auto)로 색감을 정해요.
+  3) [색감 보정]을 누르면 '기준 미리보기 장면의 결과 색감'(밝기·색온도·대비·채도)을 측정하고,
+     모든 영상의 컷(장면)마다 같은 색감이 나오도록 컷별 보정값(+/-)을 따로 계산해 적용해요.
+     (슬라이더 값을 그대로 복사하는 게 아니에요. 원본은 건드리지 않고 새 mp4로 저장)
 
 실행:  python app.py   ->   http://127.0.0.1:5000
 필요:  Python 3.9+, ffmpeg / ffprobe, pip install -r requirements.txt
@@ -55,11 +56,17 @@ GRID = 33                # 3D LUT 크기
 SENS = {"low": 0.45, "normal": 0.30, "high": 0.20}   # 컷 감지 민감도(낮을수록 민감)
 QUALITY = {"draft": ("veryfast", 23), "balanced": ("fast", 19), "high": ("slow", 16)}
 AUDIO_COPY_OK = {"aac", "mp3", "ac3", "eac3"}
+CUT_PX = 6000            # 컷마다 색을 맞출 때 쓰는 샘플 픽셀 수 (미리보기와 실제 보정이 같은 값을 쓰도록 고정)
 
 app = Flask(__name__)
 FILES: dict[str, dict] = {}
 JOBS: dict[str, dict] = {}
 FRAME_CACHE: dict[str, tuple] = {}
+AN_CACHE: dict[tuple, dict] = {}     # (영상id, 컷감지, 민감도) -> 컷 분석 결과
+AN_STATE: dict[tuple, dict] = {}     # 분석 진행 상황
+AN_LOCKS: dict[tuple, threading.Lock] = {}
+CUTS_CACHE: dict[tuple, list] = {}   # 컷별 보정값 계산 결과
+CUTS = {"gen": 0}
 LOCK = threading.Lock()
 FRAME_LOCK = threading.Lock()   # 미리보기 장면 추출을 한 번에 하나씩
 PROXY_LOCK = threading.Lock()   # 재생용 변환을 한 번에 하나씩
@@ -144,10 +151,10 @@ def bisect_inc(f, target, lo, hi, default, n=14):
     return 0.5 * (lo + hi)
 
 
-def solve_match(px, target, p_start, enabled, bounds=BOUNDS, rounds=3):
+def solve_match(px, target, p_start, enabled, bounds=BOUNDS, rounds=3, max_px=24000):
     """px(컷의 픽셀)에 보정을 걸었을 때 통계가 target과 같아지는 파라미터를 찾는다."""
-    if px.shape[0] > 24000:
-        px = px[:: int(math.ceil(px.shape[0] / 24000))]
+    if px.shape[0] > max_px:
+        px = px[:: int(math.ceil(px.shape[0] / max_px))]
     p = list(p_start)
     for _ in range(rounds):
         for key in ("w", "e", "c", "s"):
@@ -357,6 +364,12 @@ def parse_params(d: dict):
     return [g("exposure"), g("wb"), g("contrast"), g("saturation")]
 
 
+def enabled_from(match) -> list:
+    match = match or {}
+    return [k for k, name in (("e", "exposure"), ("w", "wb"), ("c", "contrast"), ("s", "saturation"))
+            if match.get(name, True)]
+
+
 # ----------------------------------------------------------------------------
 # API: 업로드 / 미리보기
 # ----------------------------------------------------------------------------
@@ -403,6 +416,7 @@ def api_upload():
 def api_delete(fid):
     meta = FILES.pop(fid, None)
     FRAME_CACHE.pop(fid, None)
+    drop_analysis(fid)
     if meta:
         shutil.rmtree(UPLOADS / fid, ignore_errors=True)
     return jsonify(ok=True)
@@ -425,6 +439,7 @@ def api_reset():
         FILES.clear()
         FRAME_CACHE.clear()
         JOBS.clear()
+        drop_analysis(None)
     for d in (UPLOADS, OUTPUTS, JOBS_DIR):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True, exist_ok=True)
@@ -504,6 +519,55 @@ def api_auto():
         return err("영상을 찾을 수 없어요.", 404)
     vals, note = auto_params(load_frame(meta))
     return jsonify(exposure=vals[0], wb=vals[1], contrast=vals[2], saturation=vals[3], note=note)
+
+
+@app.post("/api/cuts")
+def api_cuts():
+    """모든 영상을 컷으로 나눠, 컷마다 '기준 색감이 나오도록' 계산된 보정값을 돌려준다 (실제 보정과 같은 계산)"""
+    j = request.get_json(force=True, silent=True) or {}
+    ref_id = j.get("ref_id")
+    if ref_id not in FILES:
+        return err("기준 영상을 찾을 수 없어요.", 404)
+    ids = [i for i in j.get("ids", []) if i in FILES]
+    opts = parse_options(j.get("options"))
+    p_user = parse_params(j.get("params"))
+    with LOCK:
+        CUTS["gen"] += 1
+        gen = CUTS["gen"]
+    res, ready = {}, []
+    for fid in ids:
+        ensure_analysis(FILES[fid], opts)
+        key = an_key(fid, opts)
+        if key in AN_CACHE:
+            ready.append(fid)
+        else:
+            st = AN_STATE.get(key) or {}
+            res[fid] = {"status": st.get("status", "running"), "progress": round(st.get("progress", 0.0), 3),
+                        "error": st.get("error", "")}
+    ref_meta = FILES[ref_id]
+    target = reference_target(ref_meta, p_user)
+    for fid in ready:
+        meta = FILES[fid]
+        an = AN_CACHE.get(an_key(fid, opts))
+        if an is None:
+            continue
+        ck = (fid, an_key(fid, opts), tuple(round(v, 4) for v in p_user), ref_id, ref_meta.get("ver"),
+              meta.get("ver") if fid == ref_id else None, tuple(opts["enabled"]), round(opts["strength"], 3))
+        out = CUTS_CACHE.get(ck)
+        if out is None:
+            ref_idx = clip_index(an["starts"], meta["start_time"] + meta["preview_t"]) if fid == ref_id else -1
+            out = []
+            for i, clip in enumerate(an["clips"]):
+                if gen != CUTS["gen"]:      # 더 새 요청이 들어왔으면 이 계산은 버림
+                    return jsonify(stale=True)
+                p = list(p_user) if i == ref_idx else clip_params(clip, target, p_user, opts)
+                out.append({"start": round(clip["start"] - meta["start_time"], 2),
+                            "p": [int(round(v * 100)) for v in p]})
+            if len(CUTS_CACHE) > 200:
+                CUTS_CACHE.clear()
+            CUTS_CACHE[ck] = out
+        res[fid] = {"status": "done", "clips": out}
+    return jsonify(values=res)
 
 
 # ----------------------------------------------------------------------------
@@ -648,6 +712,77 @@ def clip_index(starts, t: float) -> int:
     return int(max(0, np.searchsorted(np.array(starts), t + 1e-3, side="right") - 1))
 
 
+def parse_options(o) -> dict:
+    o = o or {}
+    return {
+        "cuts": bool(o.get("cuts", True)),
+        "thr": SENS.get(o.get("sens"), SENS["normal"]),
+        "enabled": enabled_from(o.get("match")),
+        "strength": max(0.0, min(100.0, to_float(o.get("strength"), 100.0))) / 100.0,
+        "quality": o.get("quality") if o.get("quality") in QUALITY else "balanced",
+    }
+
+
+def an_key(fid: str, opts: dict) -> tuple:
+    return (fid, bool(opts["cuts"]), round(opts["thr"], 3))
+
+
+def get_analysis(job: dict, meta: dict, opts: dict, report) -> dict:
+    """컷 분석 (한 번 분석한 영상은 저장해 두고 미리보기와 실제 보정이 같이 씀)"""
+    key = an_key(meta["id"], opts)
+    lock = AN_LOCKS.setdefault(key, threading.Lock())
+    while not lock.acquire(timeout=0.3):
+        if job["cancel"].is_set():
+            raise Cancelled()
+    try:
+        an = AN_CACHE.get(key)
+        if an is None:
+            an = analyze_file(job, meta, opts, report)
+            AN_CACHE[key] = an
+        else:
+            report(1.0)
+        return an
+    finally:
+        lock.release()
+
+
+def ensure_analysis(meta: dict, opts: dict) -> None:
+    """미리보기용 컷 분석을 백그라운드로 시작 (이미 했거나 진행 중이면 아무것도 안 함)"""
+    key = an_key(meta["id"], opts)
+    if key in AN_CACHE or key in AN_STATE:
+        return
+    st = AN_STATE[key] = {"status": "running", "progress": 0.0, "error": "", "cancel": threading.Event()}
+
+    def work():
+        fake = {"cancel": st["cancel"], "proc": None}
+        try:
+            get_analysis(fake, meta, opts, lambda p: st.__setitem__("progress", p))
+            st["status"] = "done"
+        except Cancelled:
+            AN_STATE.pop(key, None)
+        except Exception as e:  # noqa: BLE001
+            st["status"], st["error"] = "error", str(e)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def drop_analysis(fid=None) -> None:
+    for key in list(AN_STATE):
+        if fid is None or key[0] == fid:
+            st = AN_STATE.pop(key, None)
+            if st:
+                st["cancel"].set()
+    for key in list(AN_CACHE):
+        if fid is None or key[0] == fid:
+            AN_CACHE.pop(key, None)
+    CUTS_CACHE.clear()
+
+
+def clip_params(clip: dict, target: dict, p_user, opts: dict):
+    solved = solve_match(clip["px"], target, p_user, opts["enabled"], max_px=CUT_PX)
+    return [u + opts["strength"] * (q - u) for u, q in zip(p_user, solved)]
+
+
 # ----------------------------------------------------------------------------
 # 내보내기: 컷마다 3D LUT를 만들어 한 번에 인코딩
 # ----------------------------------------------------------------------------
@@ -717,10 +852,84 @@ def export_file(job: dict, meta: dict, an: dict, params: list, ent: dict) -> Pat
 # ----------------------------------------------------------------------------
 # 작업 실행
 # ----------------------------------------------------------------------------
+def merge_outputs(job: dict, items: list) -> Path:
+    """items: [(meta, 보정된 mp4 경로)] 를 주어진 순서대로 이어붙여 mp4 하나로 만든다"""
+    jdir = JOBS_DIR / job["id"]
+    jdir.mkdir(parents=True, exist_ok=True)
+    out = OUTPUTS / f"{job['id']}_merged.mp4"
+    first = items[0][0]
+    W = max(2, int(first["vw"]) // 2 * 2)
+    H = max(2, int(first["vh"]) // 2 * 2)
+    fps = first["fps"] if 1 < first["fps"] <= 120 else 30.0
+
+    cmd = [FFMPEG, "-y", "-hide_banner", "-nostats", "-loglevel", "error", "-progress", "pipe:1"]
+    infos = []
+    for _meta, path in items:
+        infos.append(probe(path))
+        cmd += ["-i", str(path)]
+    n = len(items)
+    n_in = n
+    parts, labels, total = [], [], 0.0
+    for i, ((meta, _path), pr) in enumerate(zip(items, infos)):
+        d = pr["duration"] or meta["duration"]
+        total += d
+        parts.append(f"[{i}:v:0]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=bicubic,"
+                     f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:.5f},format=yuv420p,"
+                     f"setpts=PTS-STARTPTS[v{i}]")
+        if pr["audio"]:
+            parts.append(f"[{i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                         f"apad,atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{i}]")
+        else:   # 소리 없는 영상은 무음을 채워 넣어 오디오 길이를 맞춤
+            cmd += ["-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            parts.append(f"[{n_in}:a]aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                         f"asetpts=PTS-STARTPTS[a{i}]")
+            n_in += 1
+        labels.append(f"[v{i}][a{i}]")
+    parts.append("".join(labels) + f"concat=n={n}:v=1:a=1[v][a]")
+
+    preset, crf = QUALITY[job["options"]["quality"]]
+    tg = first["tags"]
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
+            "-colorspace", tg["space"], "-color_primaries", tg["prim"], "-color_trc", tg["trc"],
+            "-color_range", "pc" if first["rng"] == "pc" else "tv",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)]
+
+    mer = job["merge"]
+    log_path = jdir / "merge.log"
+    with open(log_path, "wb") as logf:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=logf, text=True, bufsize=1)
+        job["proc"] = proc
+        for line in proc.stdout:
+            if job["cancel"].is_set():
+                proc.kill()
+                break
+            k, _, v = line.strip().partition("=")
+            if k in ("out_time_us", "out_time_ms") and v.lstrip("-").isdigit() and total > 0:
+                mer["progress"] = max(mer["progress"], min(0.99, (int(v) / 1e6) / total))
+        proc.wait()
+    job["proc"] = None
+    if job["cancel"].is_set():
+        out.unlink(missing_ok=True)
+        raise Cancelled()
+    if proc.returncode != 0 or not out.exists():
+        tail = log_path.read_bytes()[-600:].decode("utf-8", "replace")
+        raise RuntimeError("영상 합치기에 실패했어요. " + tail)
+    return out
+
+
 def set_stage(ent: dict, stage: str, prog: float | None = None) -> None:
     ent["stage"] = stage
     if prog is not None:
         ent["progress"] = prog
+
+
+def reference_target(ref_meta: dict, p_user) -> dict:
+    """기준 영상의 '미리보기 장면'에 슬라이더 값을 적용한 결과의 색감 측정값 (모든 영상이 맞출 목표)"""
+    px = load_frame(ref_meta).reshape(-1, 3)
+    if px.shape[0] > 60000:
+        px = px[:: int(math.ceil(px.shape[0] / 60000))]
+    return stats(grade(px, p_user))
 
 
 def run_job(job: dict) -> None:
@@ -731,15 +940,15 @@ def run_job(job: dict) -> None:
         job["status"] = "running"
         analyses: dict[str, dict] = {}
 
-        # 1) 기준 영상 분석 -> 목표 색감(T) 계산
+        # 1) 기준 영상 분석 + 목표 색감(T) = 미리보기 장면의 보정 결과 색감
         ref_meta, ref_ent = FILES[ref_id], entries[ref_id]
         set_stage(ref_ent, "컷 분석 중", 0)
-        an = analyze_file(job, ref_meta, opts, lambda p: ref_ent.__setitem__("progress", 0.15 * p))
+        an = get_analysis(job, ref_meta, opts, lambda p: ref_ent.__setitem__("progress", 0.15 * p))
         analyses[ref_id] = an
         ref_idx = clip_index(an["starts"], ref_meta["start_time"] + ref_meta["preview_t"])
-        target = stats(grade(an["clips"][ref_idx]["px"], p_user))
+        target = reference_target(ref_meta, p_user)
 
-        # 2) 영상별 처리
+        # 2) 영상별 처리: 컷마다 '결과 색감이 target과 같아지는' 보정값을 따로 계산
         for fid in job["ids"]:
             ent, meta = entries[fid], FILES[fid]
             try:
@@ -748,16 +957,15 @@ def run_job(job: dict) -> None:
                 an = analyses.pop(fid, None)
                 if an is None:
                     set_stage(ent, "컷 분석 중", 0)
-                    an = analyze_file(job, meta, opts, lambda p, e=ent: e.__setitem__("progress", 0.15 * p))
+                    an = get_analysis(job, meta, opts, lambda p, e=ent: e.__setitem__("progress", 0.15 * p))
                 set_stage(ent, "컷별 보정값 계산 중", 0.15)
 
                 params = []
                 for i, clip in enumerate(an["clips"]):
                     if fid == ref_id and i == ref_idx:
-                        p = list(p_user)
+                        p = list(p_user)   # 미리보기 장면이 속한 컷은 슬라이더 값 그대로
                     else:
-                        solved = solve_match(clip["px"], target, p_user, opts["enabled"])
-                        p = [u + opts["strength"] * (q - u) for u, q in zip(p_user, solved)]
+                        p = clip_params(clip, target, p_user, opts)
                     params.append(p)
                 ent["clips"] = [{"start": round(c["start"] - meta["start_time"], 2),
                                  "p": [int(round(v * 100)) for v in p]}
@@ -776,6 +984,17 @@ def run_job(job: dict) -> None:
             except Exception as e:  # noqa: BLE001
                 set_stage(ent, "오류", ent["progress"])
                 ent["message"] = str(e)
+        ok = [(FILES[fid], Path(entries[fid]["output"])) for fid in job["ids"]
+              if fid in FILES and entries[fid].get("output")]
+        if len(ok) >= 2:   # 영상 순서(job["ids"])대로 하나로 합침
+            mer = job["merge"] = {"stage": "하나로 합치는 중", "progress": 0.0, "message": "", "output": None}
+            try:
+                mer["output"] = str(merge_outputs(job, ok))
+                mer["stage"], mer["progress"] = "완료", 1.0
+            except Cancelled:
+                raise
+            except Exception as e:  # noqa: BLE001
+                mer["stage"], mer["message"] = "오류", str(e)
         job["status"] = "done"
     except Cancelled:
         job["status"] = "cancelled"
@@ -790,8 +1009,11 @@ def run_job(job: dict) -> None:
 
 
 def public_job(job: dict) -> dict:
+    m = job.get("merge")
     return {
         "id": job["id"], "status": job["status"], "error": job["error"],
+        "merge": ({"stage": m["stage"], "progress": round(m["progress"], 3), "message": m["message"],
+                   "done": bool(m.get("output"))} if m else None),
         "files": [{"id": e["id"], "name": e["name"], "stage": e["stage"], "progress": round(e["progress"], 3),
                    "message": e["message"], "done": bool(e.get("output")), "cuts": e.get("cuts"),
                    "clips": e.get("clips")} for e in job["files"]],
@@ -810,8 +1032,7 @@ def api_process():
 
     o = j.get("options", {}) or {}
     match = o.get("match", {}) or {}
-    enabled = [k for k, name in (("e", "exposure"), ("w", "wb"), ("c", "contrast"), ("s", "saturation"))
-               if match.get(name, True)]
+    enabled = enabled_from(match)
     options = {
         "cuts": bool(o.get("cuts", True)),
         "thr": SENS.get(o.get("sens"), SENS["normal"]),
@@ -825,7 +1046,7 @@ def api_process():
         job = {
             "id": uuid.uuid4().hex[:10], "status": "queued", "error": None, "ids": ids, "ref_id": ref_id,
             "p_user": parse_params(j.get("params")), "options": options,
-            "cancel": threading.Event(), "proc": None,
+            "cancel": threading.Event(), "proc": None, "merge": None,
             "files": [{"id": i, "name": FILES[i]["name"], "stage": "대기 중", "progress": 0.0, "message": ""}
                       for i in ids],
         }
@@ -858,6 +1079,11 @@ def api_cancel(jid):
 @app.get("/api/download/<jid>/<fid>")
 def api_download(jid, fid):
     job = JOBS.get(jid)
+    if fid == "merged":
+        m = (job or {}).get("merge") or {}
+        if not m.get("output") or not Path(m["output"]).exists():
+            return err("파일이 아직 없어요.", 404)
+        return send_file(m["output"], as_attachment=True, download_name="merged_graded.mp4", mimetype="video/mp4")
     ent = next((e for e in (job or {}).get("files", []) if e["id"] == fid), None)
     if not ent or not ent.get("output") or not Path(ent["output"]).exists():
         return err("파일이 아직 없어요.", 404)
